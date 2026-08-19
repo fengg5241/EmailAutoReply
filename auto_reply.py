@@ -27,12 +27,12 @@ from googleapiclient.errors import HttpError
 SCOPES = ['https://www.googleapis.com/auth/gmail.modify']
 
 # 触发条件：发件人、收件人
-FROM_EMAIL = 'no-reply@acedrive.sg'
-TO_EMAIL = 'corporate@acedrive.sg'
+FROM_EMAIL = 'no-reply@acedrive.sg'       # 测试用，生产改回 no-reply@acedrive.sg
+TO_EMAIL = 'corporate@acedrive.sg'    # 测试用，生产改回 corporate@acedrive.sg
 
 # 回复设置
-CC_EMAIL = 'corporate@acedrive.sg'
-LABEL_NAME = '已自动回复'
+CC_EMAIL = 'corporate@acedrive.sg'          # 测试用，生产改回 corporate@acedrive.sg
+LABEL_NAME = 'Replied'
 REPLY_SUBJECT_PREFIX = 'Re: '
 
 # 回复正文模板（可自由修改）
@@ -81,9 +81,25 @@ def get_gmail_service():
     return build('gmail', 'v1', credentials=creds)
 
 
+def api_call_with_retry(func, max_retries=3):
+    """对 Gmail API 调用加指数退避重试（处理 5xx 临时错误）"""
+    for attempt in range(max_retries):
+        try:
+            return func()
+        except HttpError as e:
+            if e.resp.status >= 500 and attempt < max_retries - 1:
+                wait = 2 ** attempt
+                logger.warning("Gmail API 临时错误 (%s)，%s 秒后重试...", e.resp.status, wait)
+                time.sleep(wait)
+            else:
+                raise
+
+
 def get_or_create_label(service, label_name):
     """获取或创建标签"""
-    results = service.users().labels().list(userId='me').execute()
+    results = api_call_with_retry(
+        lambda: service.users().labels().list(userId='me').execute()
+    )
     for label in results.get('labels', []):
         if label['name'] == label_name:
             return label['id']
@@ -93,7 +109,9 @@ def get_or_create_label(service, label_name):
         'labelListVisibility': 'labelShow',
         'messageListVisibility': 'show'
     }
-    label = service.users().labels().create(userId='me', body=body).execute()
+    label = api_call_with_retry(
+        lambda: service.users().labels().create(userId='me', body=body).execute()
+    )
     logger.info("已创建标签: %s", label_name)
     return label['id']
 
@@ -143,13 +161,12 @@ def send_reply(service, to_email, cc_email, original_subject, original_message_i
         msg['References'] = original_message_id
 
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode('utf-8')
-    result = service.users().messages().send(
-        userId='me',
-        body={
-            'raw': raw,
-            'threadId': thread_id
-        }
-    ).execute()
+    result = api_call_with_retry(
+        lambda: service.users().messages().send(
+            userId='me',
+            body={'raw': raw, 'threadId': thread_id}
+        ).execute()
+    )
 
     logger.info("已回复 %s，抄送 %s，主题: %s", to_email, cc_email, reply_subject)
     return result
@@ -195,14 +212,16 @@ def main():
                 send_reply(service, customer_email, CC_EMAIL, subject, message_id, thread_id, REPLY_BODY)
 
                 # 3. 标记为已处理（添加标签 + 标记已读）
-                service.users().messages().modify(
-                    userId='me',
-                    id=msg_id,
-                    body={
-                        'addLabelIds': [label_id],
-                        'removeLabelIds': ['UNREAD']
-                    }
-                ).execute()
+                api_call_with_retry(
+                    lambda: service.users().messages().modify(
+                        userId='me',
+                        id=msg_id,
+                        body={
+                            'addLabelIds': [label_id],
+                            'removeLabelIds': ['UNREAD']
+                        }
+                    ).execute()
+                )
                 logger.info("已标记邮件 %s 为已处理", msg_id)
 
                 # 避免触发速率限制
@@ -220,4 +239,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    while True:
+        main()
+        time.sleep(30)
