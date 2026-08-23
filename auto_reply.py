@@ -57,6 +57,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+import logging as _logging
+_logging.getLogger('googleapiclient.discovery_cache').setLevel(_logging.ERROR)
+
 def get_gmail_service():
     """获取 Gmail API 服务（使用 OAuth 2.0）"""
     creds = None
